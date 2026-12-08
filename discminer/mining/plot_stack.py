@@ -71,6 +71,18 @@ dpc = meta['dpc']*u.pc
 datacube, model = init_data_and_model(Rmin=0, Rmax=1.6)
 noise_mean, mask = get_noise_mask(datacube, thres=3)
 
+if not args.jansky:
+    datacube.convert_to_tb(writefits=False)
+
+intensity_unit = datacube.header.get('BUNIT', '').strip()
+intensity_scale = 1.0
+if args.jansky:
+    native_unit = u.Unit(intensity_unit, parse_strict='silent')
+    if native_unit.is_equivalent(u.mJy / u.beam):
+        intensity_scale = native_unit.to(u.mJy / u.beam)
+        intensity_unit = 'mJy/beam'
+
+intensity_metadata = f'intensity_unit={intensity_unit or "unspecified"}'
 datapdf = np.where(mask[None, :, :], np.nan, datacube.data)
 
 #Definitions for plots
@@ -220,7 +232,7 @@ def bin_add(v_dep, y, perbin):
         
 def make_spectra(maski):
     intensities = datapdf[:, maski]
-    return intensities.T
+    return intensity_scale * intensities.T
 
 def write_sampled_spectra(
         output_dir,
@@ -238,7 +250,7 @@ def write_sampled_spectra(
     nchan = len(datacube.vchannels)
 
     velocity = datacube.vchannels[None, :] - vcenti[drawsi, None]
-    intensity = 1e3 * spectrai[drawsi]
+    intensity = spectrai[drawsi]
 
     output = np.column_stack([
         np.repeat(np.arange(len(drawsi)), nchan),
@@ -261,6 +273,9 @@ def write_sampled_spectra(
     else:
         wedge = 'full'
 
+    intensity_column = {'mJy/beam': 'intensity_mJy_beam', 'K': 'intensity_K'}.get(
+        intensity_unit, 'intensity'
+    )
     header = '\n'.join([
         'disc=%s; molecule=%s; keplerian=%d' % (
             meta['disc'], meta['mol'], args.keplerian,
@@ -270,7 +285,8 @@ def write_sampled_spectra(
         ),
         'n_spectra=%d; n_channels=%d' % (len(drawsi), nchan),
         'columns: spectrum_id mask_spectrum_index pixel_y pixel_x radius_au '
-        'azimuth_deg velocity_km_s intensity_mJy_beam',
+        f'azimuth_deg velocity_km_s {intensity_column}',
+        intensity_metadata,
     ])
     np.savetxt(
         filename,
@@ -364,7 +380,7 @@ for i in range(nmasks):
         ))
 
     for j in drawsi:
-        spec = 1e3 * spectrai[j]
+        spec = spectrai[j]
         v_dep = datacube.vchannels - vcenti[j]
         bin_add(v_dep, spec, perbin)
         axs[i].plot(v_dep, spec, lw=0.1, color='k', alpha=0.1, zorder=50-i)
@@ -437,7 +453,8 @@ for i, axi in enumerate(axs):
 
 axs[-1].set_xlabel('Stacked velocities [km/s]', fontsize=12)
 axs[-1].yaxis.set_label_position("right")
-axs[-1].set_ylabel('[mJy/beam]', fontsize=12, labelpad=15, rotation=270)
+intensity_label = f'[{intensity_unit}]' if intensity_unit else 'Intensity'
+axs[-1].set_ylabel(intensity_label, fontsize=12, labelpad=15, rotation=270)
 
 #*************
 #WRITE OUTPUT
@@ -445,12 +462,14 @@ axs[-1].set_ylabel('[mJy/beam]', fontsize=12, labelpad=15, rotation=270)
 stacked_profiles = np.array(stacked_profiles).T
 out = np.column_stack([vcenters, stacked_profiles])
 header = " vel_bin, " + ", ".join(f"{r:.1f} au" for r in bincenters)
+header += "\n" + intensity_metadata
+intensity_fmt = "%.3f" if intensity_unit in ('K', 'mJy/beam') else "%.8g"
 
 np.savetxt(
     "stacked_spectra_%s_%s_kepler%d_%s.txt"%(meta['disc'], meta['mol'], args.keplerian, args.stat),
     out,
     header=header,
-    fmt="%.3f"
+    fmt=["%.3f"] + [intensity_fmt] * len(bincenters),
 )
 
 if written_spectra:
